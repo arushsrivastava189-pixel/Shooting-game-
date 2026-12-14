@@ -63,7 +63,34 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val envRoboDir = System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.let { file(it) }
+        val localM2 = file("/home/appuser/.m2/repository")
+        val localRoboDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
+        when {
+          envRoboDir != null && envRoboDir.exists() -> {
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", envRoboDir.absolutePath)
+          }
+          localRoboDir.exists() -> {
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", localRoboDir.absolutePath)
+            it.systemProperty("maven.repo.local", localM2.absolutePath)
+          }
+          else -> {
+            it.systemProperty(
+              "robolectric.dependency.repo.url",
+              "https://maven-central.storage-download.googleapis.com/maven2"
+            )
+            it.systemProperty("robolectric.dependency.repo.id", "google-maven-mirror")
+          }
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

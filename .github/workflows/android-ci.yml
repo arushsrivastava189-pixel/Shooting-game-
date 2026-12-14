@@ -102,6 +102,39 @@ jobs:
             echo "Gradle wrapper files not committed; using installed Gradle ($(command -v gradle))"
           fi
 
+      - name: Cache Robolectric SDK 36 runtime JAR
+        uses: actions/cache@v5
+        with:
+          path: ~/.robolectric-deps
+          key: robolectric-sdk36-16-robolectric-13921718-i7
+
+      - name: Pre-fetch Robolectric SDK 36 JAR if not cached
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROBO_DIR="$HOME/.robolectric-deps"
+          ROBO_JAR="android-all-instrumented-16-robolectric-13921718-i7.jar"
+          ROBO_PATH="org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/$ROBO_JAR"
+          mkdir -p "$ROBO_DIR"
+          if [ ! -s "$ROBO_DIR/$ROBO_JAR" ]; then
+            echo "Downloading $ROBO_JAR..."
+            if curl -fsSL --retry 3 --retry-delay 2 -A "BlitzFire-CI/1.0" \
+              "https://maven-central.storage-download.googleapis.com/maven2/$ROBO_PATH" \
+              -o "$ROBO_DIR/$ROBO_JAR.tmp"; then
+              mv "$ROBO_DIR/$ROBO_JAR.tmp" "$ROBO_DIR/$ROBO_JAR"
+            elif curl -fsSL --retry 3 --retry-delay 2 -A "BlitzFire-CI/1.0" \
+              "https://repo1.maven.org/maven2/$ROBO_PATH" \
+              -o "$ROBO_DIR/$ROBO_JAR.tmp"; then
+              mv "$ROBO_DIR/$ROBO_JAR.tmp" "$ROBO_DIR/$ROBO_JAR"
+            else
+              rm -f "$ROBO_DIR/$ROBO_JAR.tmp"
+              echo "::warning::Could not pre-fetch $ROBO_JAR; falling back to Robolectric resolver."
+            fi
+          fi
+          if [ -s "$ROBO_DIR/$ROBO_JAR" ]; then
+            echo "ROBOLECTRIC_DEPENDENCY_DIR=$ROBO_DIR" >> "$GITHUB_ENV"
+          fi
+
       - name: Run unit & Robolectric tests
         working-directory: ${{ env.PROJECT_DIR }}
         run: ${{ env.GRADLE_CMD }} :app:testDebugUnitTest --no-daemon --stacktrace
