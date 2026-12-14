@@ -12,8 +12,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android-build-and-test:
-    name: Build & Unit Test Android App
+  android-build-apk:
+    name: Build Debug APK
     runs-on: ubuntu-latest
 
     steps:
@@ -52,7 +52,6 @@ jobs:
           fi
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           echo "Detected PROJECT_DIR=$PROJECT_DIR, gradle_version=$GRADLE_VER"
 
       - name: Set up JDK 21
@@ -74,32 +73,133 @@ jobs:
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
               base64 -d debug.keystore.base64 > debug.keystore
-              echo "Decoded debug.keystore from debug.keystore.base64"
             else
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
                 -keyalg RSA -keysize 2048 -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
-              echo "Generated CI debug.keystore via keytool"
             fi
           fi
 
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
-            echo "Copied .env.example to .env"
           fi
 
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            fi
           fi
 
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
             echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
-            echo "Using project Gradle wrapper (./gradlew)"
           else
             echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
-            echo "Gradle wrapper files not committed; using installed Gradle ($(command -v gradle))"
+          fi
+
+      - name: Build Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ${{ env.GRADLE_CMD }} :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: blitzfire-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+  android-unit-tests:
+    name: Run Unit & Robolectric Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Locate Android project & Gradle configuration
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            PROJECT_DIR="."
+          else
+            SETTINGS_FILE="$(find . -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1 || true)"
+            if [ -z "$SETTINGS_FILE" ]; then
+              echo "::error::Could not find settings.gradle.kts or settings.gradle in repository."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
+
+          WRAPPER_PROPS="$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
+          GRADLE_VER=""
+          if [ -f "$WRAPPER_PROPS" ]; then
+            GRADLE_VER="$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*\.zip.*/\1/p' "$WRAPPER_PROPS" | head -n 1 || true)"
+          fi
+          if [ -z "$GRADLE_VER" ]; then
+            GRADLE_VER="9.3.1"
+          fi
+
+          if [ "$PROJECT_DIR" = "." ] && [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "gradle_version=wrapper" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradle_version=$GRADLE_VER" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.project.outputs.gradle_version }}
+
+      - name: Prepare environment & Gradle runner
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            fi
+          fi
+
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
           fi
 
       - name: Cache Robolectric SDK 36 runtime JAR
@@ -108,7 +208,7 @@ jobs:
           path: ~/.robolectric-deps
           key: robolectric-sdk36-16-robolectric-13921718-i7
 
-      - name: Pre-fetch Robolectric SDK 36 JAR if not cached
+      - name: Pre-fetch Robolectric SDK 36 JAR from mirrors
         shell: bash
         run: |
           set -euo pipefail
@@ -117,19 +217,20 @@ jobs:
           ROBO_PATH="org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/$ROBO_JAR"
           mkdir -p "$ROBO_DIR"
           if [ ! -s "$ROBO_DIR/$ROBO_JAR" ]; then
-            echo "Downloading $ROBO_JAR..."
-            if curl -fsSL --retry 3 --retry-delay 2 -A "BlitzFire-CI/1.0" \
-              "https://maven-central.storage-download.googleapis.com/maven2/$ROBO_PATH" \
-              -o "$ROBO_DIR/$ROBO_JAR.tmp"; then
-              mv "$ROBO_DIR/$ROBO_JAR.tmp" "$ROBO_DIR/$ROBO_JAR"
-            elif curl -fsSL --retry 3 --retry-delay 2 -A "BlitzFire-CI/1.0" \
-              "https://repo1.maven.org/maven2/$ROBO_PATH" \
-              -o "$ROBO_DIR/$ROBO_JAR.tmp"; then
-              mv "$ROBO_DIR/$ROBO_JAR.tmp" "$ROBO_DIR/$ROBO_JAR"
-            else
+            for BASE_URL in \
+              "https://repo.maven.apache.org/maven2" \
+              "https://maven-central.storage-download.googleapis.com/maven2" \
+              "https://maven-central-eu.storage-download.googleapis.com/maven2" \
+              "https://repo1.maven.org/maven2"; do
+              echo "Trying $BASE_URL/$ROBO_PATH ..."
+              if curl -fSL --retry 3 --retry-delay 2 --connect-timeout 15 --max-time 180 \
+                "$BASE_URL/$ROBO_PATH" -o "$ROBO_DIR/$ROBO_JAR.tmp"; then
+                mv "$ROBO_DIR/$ROBO_JAR.tmp" "$ROBO_DIR/$ROBO_JAR"
+                echo "Downloaded $ROBO_JAR from $BASE_URL"
+                break
+              fi
               rm -f "$ROBO_DIR/$ROBO_JAR.tmp"
-              echo "::warning::Could not pre-fetch $ROBO_JAR; falling back to Robolectric resolver."
-            fi
+            done
           fi
           if [ -s "$ROBO_DIR/$ROBO_JAR" ]; then
             echo "ROBOLECTRIC_DEPENDENCY_DIR=$ROBO_DIR" >> "$GITHUB_ENV"
@@ -146,17 +247,6 @@ jobs:
           name: blitzfire-test-reports
           path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/
           if-no-files-found: ignore
-
-      - name: Build Debug APK
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: ${{ env.GRADLE_CMD }} :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: blitzfire-debug-apk
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
 
   firestore-rules-test:
     name: Test Firestore Security Rules
@@ -211,12 +301,14 @@ jobs:
         if: steps.firebase.outputs.has_rules_tests == 'true'
         working-directory: ${{ env.FB_DIR }}
         env:
+          CI: "true"
+          FIREBASE_SKIP_UPDATE_CHECK: "true"
           GCP_PROJECT: demo-no-project
         run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
 
   android-release-bundle:
     name: Build Signed Release AAB (Manual / Tags)
-    needs: [ android-build-and-test, firestore-rules-test ]
+    needs: [ android-build-apk, android-unit-tests, firestore-rules-test ]
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
 
@@ -299,8 +391,14 @@ jobs:
             cp .env.example .env
           fi
 
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT" ]; then
+            echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            fi
           fi
 
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then

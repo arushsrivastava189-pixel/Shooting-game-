@@ -178,7 +178,7 @@ fun CombatArenaScreen(
                         team = lp.team,
                     )
                 )
-                if (activeRoom?.hostId == currentUserId) {
+                if (activeRoom.hostId == currentUserId) {
                     val phaseInt = nextHud.phaseLabel.removePrefix("ZONE ").toIntOrNull() ?: 1
                     onSyncZone(engine.zoneRadius.toDouble(), phaseInt)
                 }

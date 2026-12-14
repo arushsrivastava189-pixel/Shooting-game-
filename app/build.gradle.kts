@@ -66,8 +66,9 @@ android {
   testOptions {
     unitTests {
       isIncludeAndroidResources = true
+      val envRoboDirPath = providers.environmentVariable("ROBOLECTRIC_DEPENDENCY_DIR").orNull
       all {
-        val envRoboDir = System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.let { file(it) }
+        val envRoboDir = envRoboDirPath?.let { path -> file(path) }
         val localM2 = file("/home/appuser/.m2/repository")
         val localRoboDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
         when {
@@ -81,11 +82,8 @@ android {
             it.systemProperty("maven.repo.local", localM2.absolutePath)
           }
           else -> {
-            it.systemProperty(
-              "robolectric.dependency.repo.url",
-              "https://maven-central.storage-download.googleapis.com/maven2"
-            )
-            it.systemProperty("robolectric.dependency.repo.id", "google-maven-mirror")
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            it.systemProperty("robolectric.dependency.repo.id", "maven-central-apache")
           }
         }
       }
