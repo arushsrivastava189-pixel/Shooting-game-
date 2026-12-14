@@ -1,0 +1,6 @@
+{
+  "name": "BlitzFire",
+  "description": "Tactical battle-royale shooter with solo, squad, and real-time multiplayer modes",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

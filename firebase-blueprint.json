@@ -1,0 +1,194 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Owned player profile, equipped operator/weapons, and career battle statistics",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "callsign": { "type": "string", "description": "Player combat callsign (2-24 chars)" },
+        "operatorId": {
+          "type": "string",
+          "enum": ["vanguard", "aegis", "phantom", "medic"],
+          "description": "Equipped tactical operator ID"
+        },
+        "primaryWeaponId": {
+          "type": "string",
+          "enum": ["m4a1", "mp40", "m1887", "awm", "scar", "groza"],
+          "description": "Primary firearm ID"
+        },
+        "secondaryWeaponId": {
+          "type": "string",
+          "enum": ["m4a1", "mp40", "m1887", "awm", "scar", "groza"],
+          "description": "Secondary firearm ID"
+        },
+        "kills": { "type": "integer", "description": "Total career eliminations" },
+        "wins": { "type": "integer", "description": "Total Booyah victories" },
+        "matchesPlayed": { "type": "integer", "description": "Total matches completed" },
+        "totalDamage": { "type": "integer", "description": "Total career damage dealt" },
+        "rankPoints": { "type": "integer", "description": "Competitive Booyah ranking points" },
+        "coins": { "type": "integer", "description": "In-game tactical credits" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": [
+        "userId",
+        "callsign",
+        "operatorId",
+        "primaryWeaponId",
+        "secondaryWeaponId",
+        "kills",
+        "wins",
+        "matchesPlayed",
+        "totalDamage",
+        "rankPoints",
+        "coins",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchHistoryRecord": {
+      "title": "MatchHistoryRecord",
+      "description": "Immutable summary of a completed match under a player profile",
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["BATTLE_ROYALE", "CLASH_SQUAD", "MULTIPLAYER_BR", "MULTIPLAYER_CLASH"]
+        },
+        "placement": { "type": "integer" },
+        "kills": { "type": "integer" },
+        "damage": { "type": "integer" },
+        "booyah": { "type": "boolean" },
+        "weaponUsed": { "type": "string" },
+        "rankPointsEarned": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "mode",
+        "placement",
+        "kills",
+        "damage",
+        "booyah",
+        "weaponUsed",
+        "rankPointsEarned",
+        "createdAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public competitive ranking summary without PII",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "callsign": { "type": "string" },
+        "operatorId": { "type": "string", "enum": ["vanguard", "aegis", "phantom", "medic"] },
+        "rankPoints": { "type": "integer" },
+        "wins": { "type": "integer" },
+        "kills": { "type": "integer" },
+        "matchesPlayed": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["PUBLIC"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "callsign",
+        "operatorId",
+        "rankPoints",
+        "wins",
+        "kills",
+        "matchesPlayed",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRoom": {
+      "title": "MatchRoom",
+      "description": "Real-time multiplayer lobby and live synchronized combat state",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "mode": { "type": "string", "enum": ["BATTLE_ROYALE", "CLASH_SQUAD"] },
+        "status": { "type": "string", "enum": ["WAITING", "PLAYING", "FINISHED"] },
+        "maxPlayers": { "type": "integer" },
+        "playerCount": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "players": { "type": "object" },
+        "zoneRadius": { "type": "number" },
+        "zonePhase": { "type": "integer" },
+        "winnerUid": { "type": "string" },
+        "winnerName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode",
+        "hostId",
+        "hostName",
+        "mode",
+        "status",
+        "maxPlayers",
+        "playerCount",
+        "memberUids",
+        "players",
+        "zoneRadius",
+        "zonePhase",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomEvent": {
+      "title": "RoomEvent",
+      "description": "Live multiplayer combat event (elimination, gloo wall, hit, supply drop)",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "eventType": { "type": "string", "enum": ["ELIMINATION", "GLOO_WALL", "HIT", "SUPPLY_DROP", "CHAT"] },
+        "actorName": { "type": "string" },
+        "targetName": { "type": "string" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "damage": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "memberUids",
+        "eventType",
+        "actorName",
+        "targetName",
+        "x",
+        "y",
+        "damage",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Owner-isolated player profile and career statistics"
+    },
+    "/players/{userId}/match_history/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchHistoryRecord" },
+      "description": "Owner-isolated match history records"
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public competitive ranking entries (no PII)"
+    },
+    "/match_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MatchRoom" },
+      "description": "Multiplayer match lobbies and real-time player positions"
+    },
+    "/match_rooms/{roomId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/RoomEvent" },
+      "description": "Live multiplayer combat events within a match room"
+    }
+  }
+}
