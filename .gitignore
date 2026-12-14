@@ -18,3 +18,5 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+node_modules/
+my-upload-key.jks

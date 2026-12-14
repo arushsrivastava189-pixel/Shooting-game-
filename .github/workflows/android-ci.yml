@@ -7,6 +7,10 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   android-build-and-test:
     name: Build & Unit Test Android App
@@ -14,38 +18,111 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Locate Android project & Gradle configuration
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            PROJECT_DIR="."
+          else
+            SETTINGS_FILE="$(find . -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1 || true)"
+            if [ -z "$SETTINGS_FILE" ]; then
+              echo "::error::Could not find settings.gradle.kts or settings.gradle in repository."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
+
+          WRAPPER_PROPS="$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
+          GRADLE_VER=""
+          if [ -f "$WRAPPER_PROPS" ]; then
+            GRADLE_VER="$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*\.zip.*/\1/p' "$WRAPPER_PROPS" | head -n 1 || true)"
+          fi
+          if [ -z "$GRADLE_VER" ]; then
+            GRADLE_VER="9.3.1"
+          fi
+
+          if [ "$PROJECT_DIR" = "." ] && [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "gradle_version=wrapper" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradle_version=$GRADLE_VER" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Detected PROJECT_DIR=$PROJECT_DIR, gradle_version=$GRADLE_VER"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.project.outputs.gradle_version }}
 
-      - name: Prepare debug keystore and env config
+      - name: Prepare debug keystore, env config, SDK licenses, and Gradle runner
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+          set -euo pipefail
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated CI debug.keystore via keytool"
+            fi
           fi
+
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
+            echo "Copied .env.example to .env"
           fi
-          chmod +x ./gradlew
+
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+            echo "Using project Gradle wrapper (./gradlew)"
+          else
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+            echo "Gradle wrapper files not committed; using installed Gradle ($(command -v gradle))"
+          fi
 
       - name: Run unit & Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ${{ env.GRADLE_CMD }} :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload unit test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: blitzfire-test-reports
+          path: ${{ env.PROJECT_DIR }}/app/build/reports/tests/
+          if-no-files-found: ignore
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ${{ env.GRADLE_CMD }} :app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: blitzfire-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
   firestore-rules-test:
@@ -54,26 +131,55 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+
+      - name: Locate Firestore rules & tests
+        id: firebase
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "firestore.rules" ] && [ -f "firestore.test.js" ]; then
+            FB_DIR="."
+          else
+            RULES_FILE="$(find . -maxdepth 3 -name "firestore.rules" | head -n 1 || true)"
+            if [ -n "$RULES_FILE" ] && [ -f "$(dirname "$RULES_FILE")/firestore.test.js" ]; then
+              FB_DIR="$(dirname "$RULES_FILE")"
+            else
+              FB_DIR=""
+            fi
+          fi
+          if [ -n "$FB_DIR" ]; then
+            echo "has_rules_tests=true" >> "$GITHUB_OUTPUT"
+            echo "FB_DIR=$FB_DIR" >> "$GITHUB_ENV"
+          else
+            echo "has_rules_tests=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::firestore.rules or firestore.test.js not found; skipping Firestore rules tests."
+          fi
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        if: steps.firebase.outputs.has_rules_tests == 'true'
+        uses: actions/setup-node@v6
         with:
           node-version: 22
 
       - name: Set up JDK 21 for Firebase Emulator
-        uses: actions/setup-java@v4
+        if: steps.firebase.outputs.has_rules_tests == 'true'
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
       - name: Install Firebase CLI and Rules Unit Testing
-        run: |
-          npm install --no-save firebase-tools @firebase/rules-unit-testing
+        if: steps.firebase.outputs.has_rules_tests == 'true'
+        working-directory: ${{ env.FB_DIR }}
+        run: npm install --no-save firebase-tools @firebase/rules-unit-testing
 
       - name: Run Firestore security rules test suite
-        run: |
-          npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+        if: steps.firebase.outputs.has_rules_tests == 'true'
+        working-directory: ${{ env.FB_DIR }}
+        env:
+          GCP_PROJECT: demo-no-project
+        run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
 
   android-release-bundle:
     name: Build Signed Release AAB (Manual / Tags)
@@ -83,45 +189,106 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Locate Android project & Gradle configuration
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            PROJECT_DIR="."
+          else
+            SETTINGS_FILE="$(find . -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1 || true)"
+            if [ -z "$SETTINGS_FILE" ]; then
+              echo "::error::Could not find settings.gradle.kts or settings.gradle in repository."
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
+
+          WRAPPER_PROPS="$PROJECT_DIR/gradle/wrapper/gradle-wrapper.properties"
+          GRADLE_VER=""
+          if [ -f "$WRAPPER_PROPS" ]; then
+            GRADLE_VER="$(sed -n 's/.*gradle-\([0-9][0-9.]*\)-.*\.zip.*/\1/p' "$WRAPPER_PROPS" | head -n 1 || true)"
+          fi
+          if [ -z "$GRADLE_VER" ]; then
+            GRADLE_VER="9.3.1"
+          fi
+
+          if [ "$PROJECT_DIR" = "." ] && [ -f "./gradlew" ] && [ -f "./gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "gradle_version=wrapper" >> "$GITHUB_OUTPUT"
+          else
+            echo "gradle_version=$GRADLE_VER" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: ${{ steps.project.outputs.gradle_version }}
 
-      - name: Decode Release Keystore (if configured)
+      - name: Decode Release Keystore & prepare environment
+        id: release
+        working-directory: ${{ env.PROJECT_DIR }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
         run: |
+          set -euo pipefail
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
           else
-            echo "KEYSTORE_BASE64 secret not set; skipping release signing."
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::KEYSTORE_BASE64 secret not set; skipping signed release AAB build."
           fi
+
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
-          chmod +x ./gradlew
+
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
+          else
+            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
+          fi
 
       - name: Build Release AAB
-        if: env.KEYSTORE_BASE64 != ''
+        if: steps.release.outputs.has_keystore == 'true'
+        working-directory: ${{ env.PROJECT_DIR }}
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease
+        run: ${{ env.GRADLE_CMD }} :app:bundleRelease --no-daemon --stacktrace
 
       - name: Upload Release AAB artifact
-        if: env.KEYSTORE_BASE64 != ''
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        uses: actions/upload-artifact@v4
+        if: steps.release.outputs.has_keystore == 'true'
+        uses: actions/upload-artifact@v6
         with:
           name: blitzfire-release-aab
-          path: app/build/outputs/bundle/release/app-release.aab
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: warn
